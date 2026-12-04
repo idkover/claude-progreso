@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentRow, AgentStatusRow, BgKind, BgTask, Flow, MainUsage, PlanItem, Planned } from '../types'
+import type { AgentRow, AgentStatusRow, BgKind, BgTask, Flow, MainUsage, PlanItem, Planned, Ultra } from '../types'
 
 const PANE = 'progreso-agentes'
 const PANE_TITLE = 'Agentes'
@@ -22,6 +22,9 @@ const EMPTY_MAIN: MainUsage = {
   activeMs: 0,
 }
 const main = atom({ plugin: 'progreso', key: 'main' } as const, EMPTY_MAIN, { shape: 'main-1' })
+const ultra = atom({ plugin: 'progreso', key: 'ultra' } as const, { isOn: false, since: 0 } as Ultra, {
+  shape: 'ultra-1',
+})
 const isBandHidden = atom({ plugin: 'progreso', key: 'isBandHidden' } as const, false)
 const isFinishedCollapsed = atom({ plugin: 'progreso', key: 'isFinishedCollapsed' } as const, false)
 
@@ -140,14 +143,15 @@ type Tone = { label: string; color: string }
 function toneOf(effort?: string): Tone {
   switch (effort) {
     case 'low':
-      return { label: 'ligero', color: '#3fb68b' }
+      return { label: 'bajo', color: '#FFFFFF' }
     case 'medium':
-      return { label: 'medio', color: '#4a8fe7' }
+      return { label: 'medio', color: '#1BCF3C' }
     case 'high':
-      return { label: 'cuidadoso', color: '#e8913a' }
+      return { label: 'alto', color: '#1B5CC4' }
     case 'xhigh':
+      return { label: 'extra', color: '#FBFF0A' }
     case 'max':
-      return { label: 'intenso', color: '#e5534b' }
+      return { label: 'máx', color: '#BA0AFF' }
     default:
       return { label: 'normal', color: '#9d8cff' }
   }
@@ -236,6 +240,157 @@ function thinBarSvg(ratio: number, color: string) {
 
 function dotSvg(color: string) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="${color}"/></svg>`
+}
+
+// ---------- Ultracode: el pequeño Claude endemoniado ----------
+
+// H = cuernos, X = cuerpo, E = ojos encendidos, F = colmillos, T = cola.
+const DEMON = [
+  '.H..........H.',
+  '.HH........HH.',
+  '..XXXXXXXXXX..',
+  '..XXEXXXXEXX..',
+  '..XXEXXXXEXX..',
+  'XXXXXXXXXXXXXX',
+  'XXXXFXXXXFXXXX',
+  '..XXXXXXXXXX.T',
+  '..X.X....X.XT.',
+  '..X.X....X.X..',
+]
+const DEMON_BODY = '#B3001B'
+const DEMON_HORN = '#FF3B30'
+const ANIM_FRAMES = 20
+const ANIM_STEP_MS = 120
+const ANIM_MS = ANIM_FRAMES * ANIM_STEP_MS
+
+function hex(c: string) {
+  const n = parseInt(c.slice(1), 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255] as const
+}
+
+function mix(a: string, b: string, t: number) {
+  const x = hex(a)
+  const y = hex(b)
+  const k = Math.max(0, Math.min(1, t))
+  const c = x.map((v, i) => Math.round(v + (y[i]! - v) * k))
+  return '#' + c.map(v => v.toString(16).padStart(2, '0')).join('')
+}
+
+function gridSvg(cells: string, dx = 0, extra = '') {
+  const px = 3
+  const w = 14 * px
+  const h = 10 * px
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges"><g transform="translate(${dx} 0)">${cells}</g>${extra}</svg>`
+}
+
+function paint(grid: string[], colorOf: (c: string, x: number, y: number) => string | null) {
+  const px = 3
+  let rects = ''
+  grid.forEach((row, y) => {
+    ;[...row].forEach((c, x) => {
+      const fill = colorOf(c, x, y)
+      if (fill) rects += `<rect x="${x * px}" y="${y * px}" width="${px}" height="${px}" fill="${fill}"/>`
+    })
+  })
+  return rects
+}
+
+// Chispas alrededor durante la transformación.
+function sparks(frame: number) {
+  const px = 3
+  let out = ''
+  for (let i = 0; i < 8; i++) {
+    const n = noise(frame * 13 + i * 7)
+    const m = noise(frame * 29 + i * 3)
+    const x = Math.floor(n * 14)
+    const y = Math.floor(m * 10)
+    const color = i % 2 === 0 ? '#FF8A00' : '#FFE600'
+    out += `<rect x="${x * px}" y="${y * px}" width="${px}" height="${px}" fill="${color}" opacity="${(0.5 + n / 2).toFixed(2)}"/>`
+  }
+  return out
+}
+
+// El Claude endemoniado, quieto.
+function demonSvg(glow = true) {
+  return gridSvg(
+    paint(DEMON, c =>
+      c === 'X' || c === 'T'
+        ? DEMON_BODY
+        : c === 'H'
+          ? DEMON_HORN
+          : c === 'E'
+            ? glow
+              ? '#FFE600'
+              : '#FF8A00'
+            : c === 'F'
+              ? '#FFFFFF'
+              : null,
+    ),
+  )
+}
+
+// Un cuadro de la animación: tiembla, destella, le salen cuernos y se vuelve rojo, y echa chispas.
+function demonFrame(frame: number, hat: string) {
+  if (frame < 6) {
+    const cells = paint(SPRITE, c => (c === 'X' ? CLAUDE_BODY : c === 'E' ? '#141414' : c === 'H' ? hat : null))
+    return gridSvg(cells, frame % 2 === 0 ? -2 : 2)
+  }
+  if (frame < 10) {
+    const flash = frame % 2 === 0 ? '#FFFFFF' : DEMON_BODY
+    return gridSvg(paint(SPRITE, c => (c === 'X' ? flash : c === 'E' ? '#141414' : null)), 0, sparks(frame))
+  }
+  if (frame < 14) {
+    const t = (frame - 9) / 4
+    const body = mix(CLAUDE_BODY, DEMON_BODY, t)
+    const cells = paint(DEMON, (c, _x, y) =>
+      c === 'H'
+        ? y >= 1 || t > 0.5
+          ? DEMON_HORN
+          : null
+        : c === 'X' || (c === 'T' && t > 0.5)
+          ? body
+          : c === 'E'
+            ? mix('#141414', '#FFE600', t)
+            : c === 'F' && t > 0.5
+              ? '#FFFFFF'
+              : null,
+    )
+    return gridSvg(cells, 0, sparks(frame))
+  }
+  return demonSvg(frame % 2 === 0).replace('</svg>', `${sparks(frame)}</svg>`)
+}
+
+let animTicker: { cancel: () => void } | undefined
+
+// Lee si ultracode está encendido; al encenderse arranca la animación.
+async function syncUltra($: EngineInterface) {
+  let isOn = false
+  try {
+    isOn = (await $.settings.read({ key: 'ultracode' })) === true
+  } catch {
+    return
+  }
+  const prev = await read($, ultra)
+  if (prev.isOn === isOn) return
+  const now = await $.clock.now()
+  await update($, ultra, () => ({ isOn, since: now }))
+  if (isOn) {
+    $.ui.toast('😈 Ultracode activado')
+    animTicker?.cancel()
+    animTicker = $.clock.every(ANIM_STEP_MS, () => $.ui.invalidate('ui.render'))
+    $.clock.after(ANIM_MS + ANIM_STEP_MS, () => {
+      animTicker?.cancel()
+      animTicker = undefined
+      $.ui.invalidate('ui.render')
+    })
+  }
+}
+
+// El dibujo del Claude de la sesión: normal, transformándose o endemoniado.
+function mainSpriteSvg(u: Ultra, now: number, hat: string, hasHat = true) {
+  if (!u.isOn) return robotSvg(hat, false, hasHat)
+  const frame = Math.floor((now - u.since) / ANIM_STEP_MS)
+  return frame < ANIM_FRAMES ? demonFrame(frame, hasHat ? hat : CLAUDE_BODY) : demonSvg()
 }
 
 // ---------- Redibujo cada segundo mientras algo corre ----------
@@ -330,8 +485,14 @@ const STEP_HINT =
   '\n\n(Opcional: si tu tarea tiene varios pasos, reporta tu avance con la herramienta ' +
   `${TOOL_STEP_FULL} pasando done, total y una nota corta del paso actual.)`
 
+let ultraPoll: { cancel: () => void } | undefined
+
 export const register: Register = on => {
   let isPaneOpen = false
+  ultraPoll?.cancel()
+  ultraPoll = undefined
+  animTicker?.cancel()
+  animTicker = undefined
   ticker = undefined
 
   on('session.start', async ($, e, next) => {
@@ -384,8 +545,20 @@ export const register: Register = on => {
       isDeferred: false,
     })
     await syncTicker($)
+    await syncUltra($)
+    ultraPoll?.cancel()
+    ultraPoll = $.clock.every(2000, () => void syncUltra($))
     return next(e)
   })
+
+  // Ajustes que cambian (por ejemplo el interruptor de Ultracode del menú de esfuerzo).
+  on('settings.read', async ($, e, next) => {
+    const merged = await next(e)
+    const isOn = (merged as { ultracode?: unknown } | undefined)?.ultracode === true
+    const prev = await read($, ultra)
+    if (prev.isOn !== isOn) void syncUltra($)
+    return merged
+  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'agentes' }, async $ => {
     if (isPaneOpen) {
@@ -656,6 +829,8 @@ export const register: Register = on => {
     const items = await read($, plan)
     const tasks = await read($, bg)
     const list = await read($, agents)
+    const ultraState = await read($, ultra)
+    const now = await $.clock.now()
     const running = list.filter(a => a.status === 'running').length
     const bgRunning = tasks.filter(t => t.status === 'running').length
     const current = items.find(i => i.status === 'in_progress')
@@ -733,7 +908,14 @@ export const register: Register = on => {
         )}
         {f && <Text dimColor>{pct}%</Text>}
         {f && bgRunning > 0 && <Text dimColor>⌁{bgRunning}</Text>}
-        {Svg && <Svg source={robotSvg('', false, false)} alt="Equipo" width={42} height={30} />}
+        {Svg && (
+          <Svg
+            source={mainSpriteSvg(ultraState, now, CLAUDE_BODY, false)}
+            alt={ultraState.isOn ? 'Ultracode' : 'Equipo'}
+            width={42}
+            height={30}
+          />
+        )}
         <Button key="tripulacion" label={`×${crew}`} plain onPress={openPane} />
         <Button key="ocultar" label="✕" plain role="dismiss" onPress={() => update($, isBandHidden, () => true)} />
       </Box>
@@ -752,12 +934,13 @@ export const register: Register = on => {
     const tasks = await read($, bg)
     const isCollapsed = await read($, isFinishedCollapsed)
     const m = await read($, main)
+    const ultraState = await read($, ultra)
     const now = await $.clock.now()
     const mainMs = m.activeMs + (m.turnStartedAt !== undefined ? now - m.turnStartedAt : 0)
     const current = items.find(i => i.status === 'in_progress')
     const mainRow: AgentRow = {
       id: 'principal',
-      description: 'Sesión principal',
+      description: ultraState.isOn ? 'Sesión principal · 😈 Ultracode' : 'Sesión principal',
       type: 'principal',
       model: m.model || 'opus',
       effort: m.effort,
@@ -822,7 +1005,14 @@ export const register: Register = on => {
       return (
         <Box key={a.id} flexDirection="column" paddingY={1} gap={0}>
           <Box flexDirection="row" alignItems="center" gap={2}>
-            {Svg && <Svg source={robotSvg(tone.color)} alt={`Agente ${tone.label}`} width={42} height={30} />}
+            {Svg && (
+              <Svg
+                source={a.id === 'principal' ? mainSpriteSvg(ultraState, now, tone.color) : robotSvg(tone.color)}
+                alt={a.id === 'principal' && ultraState.isOn ? 'Sesión principal en Ultracode' : `Agente ${tone.label}`}
+                width={42}
+                height={30}
+              />
+            )}
             <Box flexDirection="column" flexGrow={1}>
               <Text bold wrap="truncate">
                 {a.description}

@@ -62,9 +62,15 @@ export type MainUsage = {
   turnStartedAt?: number
 }
 
+export type Ultra = {
+  isOn: boolean
+  since: number
+}
+
 declare module 'claude-code' {
   interface PluginState {
     progreso: {
+      ultra: Shaped<Ultra>
       main: Shaped<MainUsage>
       plan: Shaped<PlanItem[]>
       bg: Shaped<BgTask[]>

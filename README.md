@@ -4,6 +4,8 @@ Un mod para Claude Code que muestra cómo va el trabajo, sin salir del chat.
 
 - **Barra sobre el prompt:** sigue automáticamente el plan de la sesión principal (la lista de tareas de la app de escritorio o `TodoWrite` en la terminal), con una barra de píxeles, «Tareas 2/4», el porcentaje y cuántas tareas corren en segundo plano.
 - **Panel `/agentes`:** tarjetas con el costo, los tokens y el tiempo de toda la sesión; la sesión principal con su modelo, esfuerzo, tokens, costo estimado y tiempo activo, junto a los pasos de su plan; los comandos y monitores en segundo plano; y cada subagente con su modelo, esfuerzo, avance por pasos, tokens, costo estimado y duración, dibujado como un pequeño Claude pixelado con un gorro del color del esfuerzo.
+- **Gorros por esfuerzo:** blanco (bajo), verde `#1BCF3C` (medio), azul `#1B5CC4` (alto), amarillo `#FBFF0A` (extra) y morado `#BA0AFF` (máx).
+- **Ultracode 😈:** al activar Ultracode en el menú de esfuerzo, el pequeño Claude de la sesión se transforma con una animación en un Claude endemoniado, con cuernos, ojos encendidos y colmillos, y se queda así mientras Ultracode esté encendido.
 - **Herramientas para Claude:** `progress` (progreso general y subagentes planeados) y `step` (avance de cada subagente).
 
 ## Instalación
