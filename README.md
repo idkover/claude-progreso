@@ -31,7 +31,9 @@ En la app de escritorio, donde `/plugin` no funciona: haz clic en **+** junto al
 
 ## Notas
 
-- **Costos estimados.** Se calculan con una tabla de precios por millón de tokens (`PRICES` en `hooks/register.tsx`); ajústala a la tarifa vigente.
+- **Tokens.** Salen del uso que reporta la API al final de cada turno (entrada, salida, lectura y escritura de caché), así que coinciden con lo facturado.
+- **Costos estimados.** Se calculan con la tarifa oficial de la API de Anthropic por modelo (`PRICES` en `hooks/register.tsx`, consultada el 2026-12-04): entrada, salida, lectura de caché y escritura de caché de 5 minutos y de 1 hora, más el tramo de Haiku 5.5 para prompts de más de 100.000 tokens (estimado por turno). Son costos equivalentes a la API, no lo que cobra una suscripción, y la tabla hay que actualizarla si cambia la tarifa. No incluye modo rápido, residencia de datos ni lotes.
+- **Tarjeta «Costo (/cost)».** Cuando Claude Code lo ofrece, la tarjeta muestra su propio total de la sesión, el mismo de `/cost`; el desglose por fila usa la tabla.
 - **Tareas en segundo plano.** Se marcan como terminadas al final del turno en que la app deja de listarlas, así que la duración puede quedar algo más larga que la real.
 - **Prompts de subagentes.** El mod agrega una línea opcional al prompt de cada subagente para que reporte su avance con `step`.
 - **Terminal.** Los dibujos SVG se ven en la app de escritorio; en la terminal la barra y el panel se muestran como texto.

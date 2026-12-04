@@ -1,6 +1,6 @@
 {
   "name": "progreso",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Barra de progreso sobre el prompt y panel de subagentes con modelo, tokens, costo estimado y tiempo.",
   "author": { "name": "idkover" },
   "license": "MIT",

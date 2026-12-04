@@ -27,28 +27,83 @@ const isFinishedCollapsed = atom({ plugin: 'progreso', key: 'isFinishedCollapsed
 
 // ---------- Costos (estimados) ----------
 
-// USD por millón de tokens, por familia. Es una estimación: ajústala a la tarifa vigente.
-const PRICES: { match: RegExp; input: number; output: number }[] = [
-  { match: /haiku/i, input: 1, output: 5 },
-  { match: /sonnet/i, input: 3, output: 15 },
-  { match: /opus|fable/i, input: 5, output: 25 },
+// Tarifa oficial de la API de Anthropic, en USD por millón de tokens.
+// Fuente: platform.claude.com/docs/en/about-claude/pricing (consultada el 2026-12-04).
+// in = entrada, out = salida, w5m / w1h = escritura de caché de 5 minutos / 1 hora, read = lectura de caché.
+type Rate = { in: number; out: number; w5m: number; w1h: number; read: number }
+type Price = { name: string; match: RegExp; rate: Rate; long?: Rate }
+
+// Del más específico al más general: el primero que coincide gana.
+const PRICES: Price[] = [
+  { name: 'Fable 5.2', match: /(fable|mythos)-5-2/i, rate: { in: 8, out: 40, w5m: 10, w1h: 16, read: 0.2 } },
+  { name: 'Fable 5.1', match: /(fable|mythos)-5-1/i, rate: { in: 10, out: 50, w5m: 12.5, w1h: 20, read: 0.25 } },
+  { name: 'Fable 5', match: /(fable|mythos)-5(?!-\d)/i, rate: { in: 10, out: 50, w5m: 12.5, w1h: 20, read: 1 } },
+  { name: 'Opus 5.5', match: /opus-5-5/i, rate: { in: 4, out: 20, w5m: 5, w1h: 8, read: 0.2 } },
+  { name: 'Opus 5 / 4.5–4.8', match: /opus-(5(?!-\d)|4-[5-8])/i, rate: { in: 5, out: 25, w5m: 6.25, w1h: 10, read: 0.5 } },
+  { name: 'Opus 4 / 4.1', match: /opus-4(-1)?(?!-\d)/i, rate: { in: 15, out: 75, w5m: 18.75, w1h: 30, read: 1.5 } },
+  { name: 'Sonnet 5.5', match: /sonnet-5-5/i, rate: { in: 2, out: 10, w5m: 2.5, w1h: 4, read: 0.1 } },
+  { name: 'Sonnet 5', match: /sonnet-5(?!-\d)/i, rate: { in: 2, out: 10, w5m: 2.5, w1h: 4, read: 0.2 } },
+  { name: 'Sonnet 4.x', match: /sonnet-4/i, rate: { in: 3, out: 15, w5m: 3.75, w1h: 6, read: 0.3 } },
+  {
+    name: 'Haiku 5.5',
+    match: /haiku-5-5/i,
+    rate: { in: 0.1, out: 0.5, w5m: 0.125, w1h: 0.2, read: 0.01 },
+    // Prompts de más de 100.000 tokens.
+    long: { in: 0.5, out: 2.5, w5m: 0.625, w1h: 1, read: 0.05 },
+  },
+  { name: 'Haiku 4.5', match: /haiku-4/i, rate: { in: 1, out: 5, w5m: 1.25, w1h: 2, read: 0.1 } },
+  // Alias sin versión (p. ej. "opus", "haiku"): la generación actual.
+  { name: 'Fable', match: /fable|mythos/i, rate: { in: 8, out: 40, w5m: 10, w1h: 16, read: 0.2 } },
+  { name: 'Opus', match: /opus/i, rate: { in: 4, out: 20, w5m: 5, w1h: 8, read: 0.2 } },
+  { name: 'Sonnet', match: /sonnet/i, rate: { in: 2, out: 10, w5m: 2.5, w1h: 4, read: 0.1 } },
+  {
+    name: 'Haiku',
+    match: /haiku/i,
+    rate: { in: 0.1, out: 0.5, w5m: 0.125, w1h: 0.2, read: 0.01 },
+    long: { in: 0.5, out: 2.5, w5m: 0.625, w1h: 1, read: 0.05 },
+  },
 ]
+// Un modelo desconocido se cobra como Opus 5.5, el modelo por defecto.
+const FALLBACK: Price = { name: 'desconocido', match: /^$/, rate: { in: 4, out: 20, w5m: 5, w1h: 8, read: 0.2 } }
+const LONG_PROMPT = 100_000
 
 function priceOf(model: string) {
-  const fallback = { match: /./, input: 5, output: 25 }
-  return PRICES.find(p => p.match.test(model)) ?? fallback
+  return PRICES.find(p => p.match.test(model)) ?? FALLBACK
 }
 
-function costOf(
-  model: string,
-  u: { input: number; output: number; cacheRead: number; cacheWrite: number },
-) {
+type Usage = { input: number; output: number; cacheRead: number; cacheWrite: number; write1h: number }
+
+// Lo que la API reportó en el turno, separando la escritura de caché de 1 hora cuando viene informada.
+function usageOf(u: {
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_input_tokens?: number
+  cache_creation_input_tokens?: number
+  ephemeral_1h_input_tokens?: number
+} | undefined): Usage {
+  return {
+    input: u?.input_tokens ?? 0,
+    output: u?.output_tokens ?? 0,
+    cacheRead: u?.cache_read_input_tokens ?? 0,
+    cacheWrite: u?.cache_creation_input_tokens ?? 0,
+    write1h: Math.min(u?.ephemeral_1h_input_tokens ?? 0, u?.cache_creation_input_tokens ?? 0),
+  }
+}
+
+// `requests` es cuántas peticiones tuvo el turno: con eso se estima el tamaño medio del prompt
+// para el tramo de Haiku 5.5 de más de 100.000 tokens (la API lo cobra por petición).
+function costOf(model: string, u: Usage, requests = 1) {
   const p = priceOf(model)
+  const avgPrompt = (u.input + u.cacheRead + u.cacheWrite) / Math.max(1, requests)
+  const r = p.long && avgPrompt > LONG_PROMPT ? p.long : p.rate
+  const write5m = Math.max(0, u.cacheWrite - u.write1h)
   return (
-    (u.input * p.input + u.output * p.output + u.cacheRead * p.input * 0.1 + u.cacheWrite * p.input * 1.25) /
-    1_000_000
+    (u.input * r.in + u.output * r.out + u.cacheRead * r.read + write5m * r.w5m + u.write1h * r.w1h) / 1_000_000
   )
 }
+
+// Peticiones por turno, para el cálculo de arriba.
+const stepsByTurn = new Map<string, number>()
 
 // ---------- Formato ----------
 
@@ -421,6 +476,7 @@ export const register: Register = on => {
 
   // Captura el modelo y el esfuerzo con que corre cada subagente.
   on('turn.step', async function* ($, e, next) {
+    stepsByTurn.set(e.turnId, (stepsByTurn.get(e.turnId) ?? 0) + 1)
     if (e.agentId !== undefined) {
       const id = e.agentId
       const effort = e.effort === undefined ? undefined : String(e.effort)
@@ -452,17 +508,14 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const ran = await next(e)
+    const requests = stepsByTurn.get(e.turnId) ?? 1
+    stepsByTurn.delete(e.turnId)
     if (e.agentId === undefined) {
       const u = e.usage
       const durationMs = e.durationMs
       await update($, main, m => {
         const model = u?.model ?? m.model
-        const add = {
-          input: u?.input_tokens ?? 0,
-          output: u?.output_tokens ?? 0,
-          cacheRead: u?.cache_read_input_tokens ?? 0,
-          cacheWrite: u?.cache_creation_input_tokens ?? 0,
-        }
+        const add = usageOf(u)
         return {
           ...m,
           model,
@@ -470,7 +523,7 @@ export const register: Register = on => {
           outputTokens: m.outputTokens + add.output,
           cacheReadTokens: m.cacheReadTokens + add.cacheRead,
           cacheWriteTokens: m.cacheWriteTokens + add.cacheWrite,
-          costUsd: m.costUsd + costOf(model || 'opus', add),
+          costUsd: m.costUsd + costOf(model || 'opus', add, requests),
           activeMs: m.activeMs + Math.max(0, durationMs),
           turnStartedAt: undefined,
         }
@@ -486,12 +539,7 @@ export const register: Register = on => {
       list.map(a => {
         if (a.id !== id) return a
         const model = usage?.model ?? a.model
-        const add = {
-          input: usage?.input_tokens ?? 0,
-          output: usage?.output_tokens ?? 0,
-          cacheRead: usage?.cache_read_input_tokens ?? 0,
-          cacheWrite: usage?.cache_creation_input_tokens ?? 0,
-        }
+        const add = usageOf(usage)
         return {
           ...a,
           model,
@@ -502,7 +550,7 @@ export const register: Register = on => {
           outputTokens: a.outputTokens + add.output,
           cacheReadTokens: a.cacheReadTokens + add.cacheRead,
           cacheWriteTokens: a.cacheWriteTokens + add.cacheWrite,
-          costUsd: a.costUsd + costOf(model, add),
+          costUsd: a.costUsd + costOf(model, add, requests),
         }
       }),
     )
@@ -732,6 +780,13 @@ export const register: Register = on => {
     const planned = f?.planned ?? []
 
     const cost = m.costUsd + list.reduce((s, a) => s + a.costUsd, 0)
+    // El total que lleva Claude Code (el mismo de /cost), desde que empezó la sesión.
+    let engineCost: number | undefined
+    try {
+      engineCost = (await $.session.usage()).cost?.usd
+    } catch {
+      engineCost = undefined
+    }
     const toks = totalTokens(mainRow) + list.reduce((s, a) => s + totalTokens(a), 0)
     const first = list.reduce((m, a) => Math.min(m, a.startedAt), Infinity)
     const last = list.reduce((m, a) => Math.max(m, a.endedAt ?? now), 0)
@@ -811,7 +866,7 @@ export const register: Register = on => {
             : (f?.title ?? 'Subagentes')}
         </Text>
         <Box flexDirection="row" gap={1}>
-          {stat('Costo', money(cost))}
+          {stat(engineCost !== undefined ? 'Costo (/cost)' : 'Costo', money(engineCost ?? cost))}
           {stat('Tokens', tokens(toks))}
           {stat('Tiempo', clock(Math.max(span, mainMs)))}
         </Box>
