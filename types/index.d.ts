@@ -60,6 +60,7 @@ export type MainUsage = {
   costUsd: number
   activeMs: number
   turnStartedAt?: number
+  lastEndedAt?: number
 }
 
 export type Ultra = {

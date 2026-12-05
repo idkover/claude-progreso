@@ -393,6 +393,64 @@ function mainSpriteSvg(u: Ultra, now: number, hat: string, hasHat = true) {
   return frame < ANIM_FRAMES ? demonFrame(frame, hasHat ? hat : CLAUDE_BODY) : demonSvg()
 }
 
+// ---------- La laptop: la saca al empezar, teclea mientras trabaja y la guarda al terminar ----------
+
+const LAPTOP_STEP_MS = 150
+const TYPE_STEP_MS = 250
+const LID = '#8A9099'
+const LID_EDGE = '#C9CED6'
+const KEYS = '#5F656D'
+
+// 0 = sin laptop; 1–3 = sacándola o guardándola; 3 + tecleo = trabajando.
+function laptopStage(isRunning: boolean, startedAt: number | undefined, endedAt: number | undefined, now: number) {
+  if (isRunning && startedAt !== undefined) {
+    const k = Math.floor((now - startedAt) / LAPTOP_STEP_MS)
+    return { stage: Math.min(3, k + 1), isTyping: k >= 3 }
+  }
+  if (!isRunning && endedAt !== undefined) {
+    const k = Math.floor((now - endedAt) / LAPTOP_STEP_MS)
+    if (k >= 0 && k < 3) return { stage: 3 - k, isTyping: false }
+  }
+  return { stage: 0, isTyping: false }
+}
+
+function laptopRects(stage: number, isTyping: boolean, now: number, body: string) {
+  if (stage <= 0) return ''
+  const px = 3
+  const r = (x: number, y: number, fill: string, w = 1, h = 1, op = 1) =>
+    `<rect x="${x * px}" y="${y * px}" width="${w * px}" height="${h * px}" fill="${fill}"${op < 1 ? ` opacity="${op}"` : ''}/>`
+  let out = ''
+  // Base con el teclado, siempre en la fila de abajo.
+  out += r(2, 9, KEYS, 10, 1)
+  if (stage === 1) {
+    // Cerrada, recién sacada.
+    out += r(2, 8, LID, 10, 1)
+    return out
+  }
+  // Tapa: a medio abrir (2) o abierta (3), vista por detrás.
+  const top = stage === 2 ? 7 : 5
+  out += r(3, top, LID, 8, 9 - top)
+  out += r(3, top, LID_EDGE, 8, 1)
+  out += r(6, top + (stage === 2 ? 1 : 2), LID_EDGE, 2, 1, 0.8)
+  if (!isTyping) return out
+  // Tecleando: las manos suben y bajan alternadas, y alguna tecla se ilumina.
+  const tick = Math.floor(now / TYPE_STEP_MS)
+  const leftUp = tick % 2 === 0
+  out += r(1, leftUp ? 7 : 8, body) + r(2, 8, body)
+  out += r(12, leftUp ? 8 : 7, body) + r(11, 8, body)
+  const k1 = 3 + Math.floor(noise(tick * 3 + 1) * 8)
+  const k2 = 3 + Math.floor(noise(tick * 5 + 2) * 8)
+  out += r(k1, 9, '#E8EAED') + r(k2, 9, '#E8EAED', 1, 1, 0.6)
+  // Brillo de la pantalla en la cara.
+  out += r(3, 4, '#7FD1FF', 8, 1, 0.12 + (tick % 3) * 0.06)
+  return out
+}
+
+function withLaptop(svg: string, l: { stage: number; isTyping: boolean }, now: number, body = CLAUDE_BODY) {
+  if (l.stage <= 0) return svg
+  return svg.replace(/<\/svg>$/, `${laptopRects(l.stage, l.isTyping, now, body)}</svg>`)
+}
+
 // ---------- Redibujo cada segundo mientras algo corre ----------
 
 let ticker: { cancel: () => void } | undefined
@@ -401,10 +459,21 @@ async function syncTicker($: EngineInterface) {
   const list = await read($, agents)
   const tasks = await read($, bg)
   const m = await read($, main)
+  const now = await $.clock.now()
+  const putAway = LAPTOP_STEP_MS * 4
+  const isPuttingAway =
+    (m.lastEndedAt !== undefined && now - m.lastEndedAt < putAway) ||
+    list.some(a => a.status !== 'running' && a.endedAt !== undefined && now - a.endedAt < putAway)
   const isAnyRunning =
-    list.some(a => a.status === 'running') || tasks.some(t => t.status === 'running') || m.turnStartedAt !== undefined
+    list.some(a => a.status === 'running') ||
+    tasks.some(t => t.status === 'running') ||
+    m.turnStartedAt !== undefined ||
+    isPuttingAway
   if (isAnyRunning && !ticker) {
-    ticker = $.clock.every(1000, () => $.ui.invalidate('ui.render'))
+    ticker = $.clock.every(TYPE_STEP_MS, () => {
+      $.ui.invalidate('ui.render')
+      void syncTicker($)
+    })
   } else if (!isAnyRunning && ticker) {
     ticker.cancel()
     ticker = undefined
@@ -686,6 +755,7 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       const u = e.usage
       const durationMs = e.durationMs
+      const endedNow = await $.clock.now()
       await update($, main, m => {
         const model = u?.model ?? m.model
         const add = usageOf(u)
@@ -699,6 +769,7 @@ export const register: Register = on => {
           costUsd: m.costUsd + costOf(model || 'opus', add, requests),
           activeMs: m.activeMs + Math.max(0, durationMs),
           turnStartedAt: undefined,
+          lastEndedAt: endedNow,
         }
       })
       await syncTicker($)
@@ -830,6 +901,7 @@ export const register: Register = on => {
     const tasks = await read($, bg)
     const list = await read($, agents)
     const ultraState = await read($, ultra)
+    const mBand = await read($, main)
     const now = await $.clock.now()
     const running = list.filter(a => a.status === 'running').length
     const bgRunning = tasks.filter(t => t.status === 'running').length
@@ -910,7 +982,17 @@ export const register: Register = on => {
         {f && bgRunning > 0 && <Text dimColor>⌁{bgRunning}</Text>}
         {Svg && (
           <Svg
-            source={mainSpriteSvg(ultraState, now, CLAUDE_BODY, false)}
+            source={withLaptop(
+              mainSpriteSvg(ultraState, now, CLAUDE_BODY, false),
+              laptopStage(
+                mBand.turnStartedAt !== undefined || running > 0,
+                mBand.turnStartedAt ?? list.find(a => a.status === 'running')?.startedAt,
+                mBand.lastEndedAt,
+                now,
+              ),
+              now,
+              ultraState.isOn ? DEMON_BODY : CLAUDE_BODY,
+            )}
             alt={ultraState.isOn ? 'Ultracode' : 'Equipo'}
             width={42}
             height={30}
@@ -1007,7 +1089,16 @@ export const register: Register = on => {
           <Box flexDirection="row" alignItems="center" gap={2}>
             {Svg && (
               <Svg
-                source={a.id === 'principal' ? mainSpriteSvg(ultraState, now, tone.color) : robotSvg(tone.color)}
+                source={
+                  a.id === 'principal'
+                    ? withLaptop(
+                        mainSpriteSvg(ultraState, now, tone.color),
+                        laptopStage(m.turnStartedAt !== undefined, m.turnStartedAt, m.lastEndedAt, now),
+                        now,
+                        ultraState.isOn ? DEMON_BODY : CLAUDE_BODY,
+                      )
+                    : withLaptop(robotSvg(tone.color), laptopStage(a.status === 'running', a.startedAt, a.endedAt, now), now)
+                }
                 alt={a.id === 'principal' && ultraState.isOn ? 'Sesión principal en Ultracode' : `Agente ${tone.label}`}
                 width={42}
                 height={30}
