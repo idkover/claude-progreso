@@ -7,6 +7,7 @@ Un mod para Claude Code que muestra cómo va el trabajo, sin salir del chat.
 - **Gorros por esfuerzo:** blanco (bajo), verde `#1BCF3C` (medio), azul `#1B5CC4` (alto), amarillo `#FBFF0A` (extra) y morado `#BA0AFF` (máx).
 - **Claude trabajando:** mientras una tarea está en ejecución (un turno de la sesión principal o un subagente), el pequeño Claude saca su laptop, teclea hasta que termina y la vuelve a guardar.
 - **Ultracode 😈:** al activar Ultracode en el menú de esfuerzo, el pequeño Claude de la sesión se transforma con una animación en un Claude endemoniado, con cuernos, ojos encendidos y colmillos, y se queda así mientras Ultracode esté encendido.
+- **Avance en el teléfono (opcional):** envía el plan, los subagentes, el costo y el tiempo a un canal de ntfy.sh, para mostrarlos en un widget.
 - **Herramientas para Claude:** `progress` (progreso general y subagentes planeados) y `step` (avance de cada subagente).
 
 ## Instalación
@@ -31,6 +32,26 @@ En la app de escritorio, donde `/plugin` no funciona: haz clic en **+** junto al
 
 - La barra aparece sola cuando Claude arma un plan, lanza subagentes o corre tareas en segundo plano. **✕** la oculta y **×N** abre el panel.
 - `/agentes` abre o cierra el panel.
+
+## Avance en el teléfono
+
+Está apagado hasta que definas la variable de entorno `PROGRESO_CANAL` con el nombre de tu canal de [ntfy.sh](https://ntfy.sh). En Windows, en PowerShell:
+
+```
+[Environment]::SetEnvironmentVariable('PROGRESO_CANAL', 'tu-canal', 'User')
+```
+
+Cierra Claude por completo y vuelve a abrirlo. Usa un nombre largo y al azar: quien lo conozca puede leer los nombres de tus tareas, el costo y la carpeta del proyecto.
+
+El mod hace un POST como máximo cada 30 segundos, con el último estado, más uno al cerrar la sesión:
+
+```
+{"sesion":"mi-proyecto","estado":"trabajando|espera|listo","hechas":5,"total":8,
+ "pasos":[{"t":"Paso","e":0}],"agentes":[{"t":"Nombre","h":3,"n":7,"fin":false}],
+ "costo":2.37,"tokens":1840000,"activoMs":2520000}
+```
+
+`e` es 0 pendiente, 1 en curso y 2 hecho.
 
 ## Notas
 

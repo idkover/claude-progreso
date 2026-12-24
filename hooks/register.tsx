@@ -518,6 +518,147 @@ function clip(text: string, n: number) {
   return text.length > n ? text.slice(0, n - 1) + '…' : text
 }
 
+// ---------- Avance para el widget del teléfono (ntfy.sh) ----------
+
+// El canal sale de la variable de entorno PROGRESO_CANAL. Sin ella no se envía nada.
+// Quien conoce el canal puede leer el avance: no lo escribas en el código.
+const PUSH_EVERY_MS = 30_000
+const PUSH_MAX_BYTES = 3500
+const PUSH_STEPS = 20
+const PUSH_AGENTS = 3
+
+type PushState = {
+  sesion: string
+  plan: PlanItem[]
+  flow: Flow | null
+  agents: AgentRow[]
+  main: MainUsage
+  costo: number
+  now: number
+  isClosing: boolean
+}
+
+// Recorta por caracteres completos, para no partir un emoji.
+function cut(text: string, n: number) {
+  const chars = Array.from(text.replace(/\s+/g, ' ').trim())
+  return chars.length > n ? chars.slice(0, n - 1).join('') + '…' : chars.join('')
+}
+
+function pushBody(st: PushState) {
+  const m = st.main
+  const isWorking = !st.isClosing && (m.turnStartedAt !== undefined || st.agents.some(a => a.status === 'running'))
+  const f = st.flow
+  const steps =
+    st.plan.length > 0
+      ? st.plan.map(i => ({ t: i.content, e: i.status === 'completed' ? 2 : i.status === 'in_progress' ? 1 : 0 }))
+      : f
+        ? [{ t: f.phase ? `${f.title} · ${f.phase}` : f.title, e: f.done >= f.total ? 2 : 1 }]
+        : []
+  const total = st.plan.length > 0 ? st.plan.length : (f?.total ?? 0)
+  const hechas = st.plan.length > 0 ? st.plan.filter(i => i.status === 'completed').length : (f?.done ?? 0)
+  // Primero los que corren; después, los que terminaron hace menos.
+  const crew = [...st.agents]
+    .sort((a, b) => {
+      const ra = a.status === 'running' ? 1 : 0
+      const rb = b.status === 'running' ? 1 : 0
+      return rb - ra || (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt)
+    })
+    .slice(0, PUSH_AGENTS)
+  const build = (max: number) =>
+    JSON.stringify({
+      sesion: cut(st.sesion, 48),
+      estado: isWorking ? 'trabajando' : hechas < total ? 'espera' : 'listo',
+      hechas,
+      total,
+      pasos: steps.slice(0, PUSH_STEPS).map(i => ({ t: cut(i.t, max), e: i.e })),
+      agentes: crew.map(a => ({
+        t: cut(a.description, max),
+        h: a.stepDone,
+        n: a.stepTotal,
+        fin: a.status !== 'running',
+      })),
+      costo: Math.round(st.costo * 100) / 100,
+      tokens:
+        m.inputTokens + m.outputTokens + m.cacheReadTokens + m.cacheWriteTokens +
+        st.agents.reduce((n, a) => n + totalTokens(a), 0),
+      activoMs: Math.round(m.activeMs + (m.turnStartedAt !== undefined ? Math.max(0, st.now - m.turnStartedAt) : 0)),
+    })
+  // Si no cabe, se acortan los textos; con 12 caracteres siempre cabe.
+  for (const max of [48, 36, 24]) {
+    const body = build(max)
+    if (new TextEncoder().encode(body).length <= PUSH_MAX_BYTES) return body
+  }
+  return build(12)
+}
+
+let pushTimer: { cancel: () => void } | undefined
+let pushedAt = -Infinity
+let pushedBody = ''
+
+async function pushChannel($: EngineInterface) {
+  const name = ((await $.env.get('PROGRESO_CANAL')) ?? '').trim()
+  return /^[-_A-Za-z0-9]{1,64}$/.test(name) ? name : undefined
+}
+
+// Envía el estado de este momento. Un fallo de red se ignora: el siguiente cambio vuelve a intentarlo.
+async function sendPush($: EngineInterface, isClosing = false) {
+  try {
+    const channel = await pushChannel($)
+    if (!channel) return
+    const list = await read($, agents)
+    const m = await read($, main)
+    let costo = m.costUsd + list.reduce((n, a) => n + a.costUsd, 0)
+    try {
+      costo = (await $.session.usage()).cost?.usd ?? costo
+    } catch {
+      // Sin el total de /cost queda el de la tabla.
+    }
+    const root = (await $.session.root()).replace(/[\\/]+$/, '')
+    const body = pushBody({
+      sesion: root.slice(Math.max(root.lastIndexOf('/'), root.lastIndexOf('\\')) + 1) || root,
+      plan: await read($, plan),
+      flow: await read($, flow),
+      agents: list,
+      main: m,
+      costo,
+      now: await $.clock.now(),
+      isClosing,
+    })
+    if (body === pushedBody) return
+    const sent = await $.http.fetch(`https://ntfy.sh/${channel}`, {
+      method: 'POST',
+      headers: { 'X-Priority': 'min' },
+      body,
+      timeoutMs: isClosing ? 3_000 : 10_000,
+    })
+    if (sent.ok) pushedBody = body
+  } catch {
+    // Sin red o con ntfy caído, la sesión sigue igual.
+  }
+}
+
+// Pide un envío: ya, o al cumplirse los 30 s del anterior. El estado se lee al enviar, así que sale el último.
+async function requestPush($: EngineInterface) {
+  try {
+    if (pushTimer || !(await pushChannel($))) return
+    const now = await $.clock.now()
+    if (pushTimer) return
+    const wait = Math.max(0, pushedAt + PUSH_EVERY_MS - now)
+    if (wait === 0) {
+      pushedAt = now
+      await sendPush($)
+      return
+    }
+    pushedAt = now + wait
+    pushTimer = $.clock.after(wait, () => {
+      pushTimer = undefined
+      void sendPush($)
+    })
+  } catch {
+    // El envío nunca frena la sesión.
+  }
+}
+
 // ---------- Tareas en segundo plano ----------
 
 const BG_ICON: Record<BgKind, string> = { shell: '⌁', monitor: '◉', workflow: '⇶', other: '•' }
@@ -563,6 +704,8 @@ export const register: Register = on => {
   animTicker?.cancel()
   animTicker = undefined
   ticker = undefined
+  pushTimer?.cancel()
+  pushTimer = undefined
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'agentes', description: 'Abre o cierra el panel de subagentes' })
@@ -620,6 +763,16 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Al cerrar la sesión sale el último estado sin esperar los 30 s: después ya no habría quien lo envíe.
+  on('session.end', async ($, e, next) => {
+    if (e.reason !== 'clear' && pushedAt > -Infinity) {
+      pushTimer?.cancel()
+      pushTimer = undefined
+      await sendPush($, true)
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   // Ajustes que cambian (por ejemplo el interruptor de Ultracode del menú de esfuerzo).
   on('settings.read', async ($, e, next) => {
     const merged = await next(e)
@@ -653,6 +806,7 @@ export const register: Register = on => {
     const total = Math.max(0, Math.floor(Number(input.total ?? 0)))
     if (total === 0) {
       await update($, flow, () => null)
+      void requestPush($)
       return { result: 'Barra de progreso quitada.' }
     }
     const planned: Planned[] | undefined = Array.isArray(input.planned)
@@ -669,6 +823,7 @@ export const register: Register = on => {
       planned: planned ?? prev?.planned ?? [],
     }))
     await update($, isBandHidden, () => false)
+    void requestPush($)
     return { result: 'Progreso actualizado.' }
   })
 
@@ -683,6 +838,7 @@ export const register: Register = on => {
         a.id === id ? { ...a, stepDone: done, stepTotal: total, stepNote: String(input.note ?? '').slice(0, 60) } : a,
       ),
     )
+    void requestPush($)
     return { result: 'Avance registrado.' }
   })
 
@@ -712,6 +868,7 @@ export const register: Register = on => {
         f ? { ...f, planned: f.planned.filter(p => p.title.toLowerCase() !== row.description.toLowerCase()) } : f,
       )
       await syncTicker($)
+      void requestPush($)
     }
     return ran
   }).catch(($, e, next) => next(e))
@@ -745,6 +902,7 @@ export const register: Register = on => {
       )
       await syncTicker($)
     }
+    void requestPush($)
     return next(e)
   })
 
@@ -773,6 +931,7 @@ export const register: Register = on => {
         }
       })
       await syncTicker($)
+      void requestPush($)
       return ran
     }
     const id = e.agentId
@@ -799,6 +958,7 @@ export const register: Register = on => {
       }),
     )
     await syncTicker($)
+    void requestPush($)
     return ran
   })
 
@@ -814,6 +974,7 @@ export const register: Register = on => {
         await update($, flow, () => null)
         await update($, isBandHidden, () => false)
       }
+      void requestPush($)
     }
     return ran
   }).catch(($, e, next) => next(e))
@@ -822,6 +983,7 @@ export const register: Register = on => {
     const ran = await next(e)
     if (e.agentId === undefined && ran.deny === undefined && !ran.isError) {
       await update($, plan, items => items.map(i => ({ ...i, status: 'completed' })))
+      void requestPush($)
     }
     return ran
   }).catch(($, e, next) => next(e))
@@ -832,6 +994,7 @@ export const register: Register = on => {
       const todos = (e as unknown as { todos?: PlanCall['items'] }).todos
       await update($, plan, items => applyPlan(items, { items: todos }))
       await update($, isBandHidden, () => false)
+      void requestPush($)
     }
     return ran
   }).catch(($, e, next) => next(e))
